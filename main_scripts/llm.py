@@ -4,6 +4,7 @@ import time
 
 import openai
 import os
+import math
 from main_scripts import cost_log
 
 
@@ -12,6 +13,9 @@ API_Key = os.environ.get("OPENAI_API_KEY", "EMPTY")
 Base_url = os.environ.get("OPENAI_API_BASE", "http://127.0.0.1:8000/v1")
 MODEL_NAME = os.environ.get("MODEL_NAME", "Ministral-3-14B-Reasoning-2512")
 MAX_TOKENS = int(os.environ.get("MAX_TOKENS", "16384"))
+TEMPERATURE = float(os.environ.get("TEMPERATURE", "0.1"))
+if not math.isfinite(TEMPERATURE) or not 0 <= TEMPERATURE <= 2:
+    raise ValueError("TEMPERATURE must be a finite number between 0 and 2")
 MAX_TRY = 5
 REQUEST_TIMEOUT = 120.0
 
@@ -55,7 +59,7 @@ def api_func(prompt:str):
             model=MODEL_NAME,
             messages=[{"role": "user", "content": prompt}],
             n=1,
-            temperature=0.1,
+            temperature=TEMPERATURE,
             max_tokens=MAX_TOKENS,
         )
 

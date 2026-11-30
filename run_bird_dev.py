@@ -1,4 +1,4 @@
-"""Concurrent BIRD dev inference with ordered SAGE-SQL evaluation export."""
+"""Concurrent BIRD/Spider dev inference with ordered evaluation export."""
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
@@ -17,11 +17,11 @@ _MANAGER = None
 _SEPARATOR = "\t----- bird -----\t"
 
 
-def load_inputs(data_root: Path) -> list:
+def load_inputs(data_root: Path, dataset: str = "bird") -> list:
     """Validate local inputs and allow only inference fields into agent state."""
     with (data_root / "dev.json").open(encoding="utf-8") as stream:
         raw = json.load(stream)
-    with (data_root / "dev_tables.json").open(encoding="utf-8") as stream:
+    with (data_root / ("tables.json" if dataset == "spider" else "dev_tables.json")).open(encoding="utf-8") as stream:
         tables = json.load(stream)
     schemas = {item["db_id"] for item in tables}
     if not isinstance(raw, list) or not raw:
@@ -33,7 +33,7 @@ def load_inputs(data_root: Path) -> list:
             raise ValueError(f"Invalid db_id at row {idx}")
         if db_id not in schemas:
             raise ValueError(f"Missing schema for {db_id}")
-        db_file = data_root / "dev_databases" / db_id / f"{db_id}.sqlite"
+        db_file = data_root / ("database" if dataset == "spider" else "dev_databases") / db_id / f"{db_id}.sqlite"
         if not db_file.is_file():
             raise FileNotFoundError(db_file)
         if not isinstance(item["question"], str):
@@ -63,8 +63,20 @@ def prediction_sql(record: dict) -> str:
     return sql.strip() if isinstance(sql, str) else ""
 
 
-def export_predictions(batch: list, records: dict, destination: Path) -> None:
+def export_predictions(batch: list, records: dict, destination: Path, dataset: str = "bird") -> None:
     """Keep every dataset position, including missing or failed predictions."""
+    if dataset == "spider":
+        lines = []
+        for idx in range(len(batch)):
+            sql = prediction_sql(records.get(idx, {}))
+            sql = sql.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+            lines.append(sql or "SELECT * FROM __mag_failed_prediction__")
+        destination = destination.parent / "pred_dev.sql"
+        temporary = destination.with_suffix(".sql.tmp")
+        temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        temporary.replace(destination)
+        return
+
     from main_scripts.utils import replace_multiple_spaces
 
     result = {}
@@ -170,7 +182,7 @@ def load_checkpoint(output: Path, batch: list):
     return records, summaries
 
 
-def collect_predictions(batch: list, output: Path, workers: int, records=None) -> int:
+def collect_predictions(batch: list, output: Path, workers: int, records=None, dataset: str = "bird") -> int:
     """Bound submissions; drain in-flight work after an infrastructure failure."""
     from main_scripts.llm import ServiceError
 
@@ -208,12 +220,12 @@ def collect_predictions(batch: list, output: Path, workers: int, records=None) -
                         stream.flush()
                         os.fsync(stream.fileno())
                         records[record["idx"]] = record
-                        export_predictions(batch, records, destination)
+                        export_predictions(batch, records, destination, dataset)
                         print(f"Completed {len(records)}/{len(batch)}", flush=True)
                     if fatal is None:
                         fill()
     finally:
-        export_predictions(batch, records, destination)
+        export_predictions(batch, records, destination, dataset)
     if fatal:
         raise fatal
     failures = sum(not prediction_sql(record) for record in records.values())
@@ -225,6 +237,7 @@ def collect_predictions(batch: list, output: Path, workers: int, records=None) -
 def run_locked(args, batch, data_root, output) -> int:
     from main_scripts import llm
 
+    dataset = getattr(args, "dataset", "bird")
     llm.MAX_TOKENS = args.max_tokens
     llm.REQUEST_TIMEOUT = args.request_timeout
     config_path = output / "run_config.json"
@@ -235,12 +248,15 @@ def run_locked(args, batch, data_root, output) -> int:
         "model": llm.MODEL_NAME, "max_tokens": args.max_tokens,
         "without_selector": args.without_selector, "question_count": len(batch),
         "request_timeout": args.request_timeout,
+        "dataset": dataset, "temperature": getattr(llm, "TEMPERATURE", 0.1),
     }
     if config_path.exists():
         previous = json.loads(config_path.read_text(encoding="utf-8"))
         for key in ("data_root", "model", "max_tokens", "without_selector", "question_count"):
             if previous.get(key) != config[key]:
                 raise ValueError(f"Cannot resume: {key} changed; use a new output directory")
+        if previous.get("dataset", "bird") != dataset or previous.get("temperature", 0.1) != config["temperature"]:
+            raise ValueError("Cannot resume: dataset or temperature changed; use a new output directory")
         if json.loads(inference_input.read_text(encoding="utf-8")) != batch:
             raise ValueError("Cannot resume: cached questions differ")
     elif any(path.name != ".run.lock" for path in output.iterdir()):
@@ -260,7 +276,7 @@ def run_locked(args, batch, data_root, output) -> int:
     write_json(inference_input, batch)
     write_json(config_path, config)
     write_json(summary_path, summaries)
-    export_predictions(batch, records, output / f"{output.name}.json")
+    export_predictions(batch, records, output / f"{output.name}.json", dataset)
     if len(records) == len(batch):
         print("All questions already completed; no model calls required.")
         return int(any(not prediction_sql(r) for r in records.values()))
@@ -273,19 +289,20 @@ def run_locked(args, batch, data_root, output) -> int:
     with (output / "logs" / "preparation.log").open("a", encoding="utf-8") as stream:
         with redirect_stdout(stream), redirect_stderr(stream):
             _MANAGER = ChatManager(
-                data_path=str(data_root / "dev_databases"),
-                tables_json_path=str(data_root / "dev_tables.json"),
+                data_path=str(data_root / ("database" if dataset == "spider" else "dev_databases")),
+                tables_json_path=str(data_root / ("tables.json" if dataset == "spider" else "dev_tables.json")),
                 log_path=str(output / "logs" / "preparation" / "llm.log"),
-                model_name=llm.MODEL_NAME, dataset_name="bird",
+                model_name=llm.MODEL_NAME, dataset_name=dataset,
                 dataset_path=str(inference_input), lazy=True,
                 without_selector=args.without_selector,
             )
     _MANAGER.chat_group[0].total_content_dict.clear()
-    return int(bool(collect_predictions(batch, output, args.workers, records)))
+    return int(bool(collect_predictions(batch, output, args.workers, records, dataset)))
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dataset", choices=("bird", "spider"), default="bird")
     parser.add_argument("--data_root", type=Path, required=True)
     parser.add_argument("--output_dir", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=16)
@@ -300,10 +317,10 @@ def main(argv=None) -> int:
         parser.error("This runner requires a platform supporting fork (Linux)")
     data_root = args.data_root.resolve()
     output = args.output_dir.resolve()
-    batch = load_inputs(data_root)
+    batch = load_inputs(data_root, args.dataset)
     print(f"Validated {len(batch)} questions; workers={args.workers}")
     if args.check_only:
-        print(f"Prediction path: {output / (output.name + '.json')}")
+        print(f"Prediction path: {output / ('pred_dev.sql' if args.dataset == 'spider' else output.name + '.json')}")
         return 0
 
     output.mkdir(parents=True, exist_ok=True)

@@ -235,3 +235,18 @@ executions without a final checkpoint. Cached summary reuse can lower later
 invocation cost and must be documented in comparisons. Abrupt process termination
 may leave a partial final log line or no finalized session record; audit these
 before aggregating. Existing saved results are not retroactively instrumented.
+
+### Spider dev
+
+`bash run_spider_dev.sh --check_only` validates the local Spider dev layout
+without model calls or output writes. `bash run_spider_dev.sh` runs inference
+using the concurrent runner with `--dataset spider`. Configure model, endpoint,
+temperature (default 0), output budget, worker count and run ID at the top.
+Data defaults to `../SAGE-SQL/datasets/spider`. Each output directory contains
+`pred_dev.sql` in dataset order, checkpoints and the same cost logs as BIRD.
+Failed/missing predictions use a nonempty invalid SQL placeholder. Gold SQL
+and difficulty labels are excluded from agent inputs. Re-running the same
+configuration resumes existing checkpoints; use a new run ID for independent
+repeats or changed temperature. No automatic evaluation is performed.
+The BIRD dev launcher defaults to temperature 0. Override it with
+`TEMPERATURE=0.2 bash run_bird_dev.sh`.
