@@ -10,7 +10,8 @@ import multiprocessing
 import os
 from pathlib import Path
 import sys
-import traceback
+import time
+from main_scripts import cost_log
 
 _MANAGER = None
 _SEPARATOR = "\t----- bird -----\t"
@@ -97,6 +98,9 @@ def _run_one(item: dict, output_dir: str) -> dict:
         "extracted_schema": {},
         "send_to": SYSTEM_NAME,
     }
+    started = time.monotonic()
+    cost_record = cost_log.begin_question(idx, item['db_id'])
+    cost_record['status'] = 'failed'
     log = Path(output_dir) / "logs" / f"question_{idx}.log"
     with log.open("a", encoding="utf-8") as stream, redirect_stdout(stream), redirect_stderr(stream):
         try:
@@ -104,13 +108,21 @@ def _run_one(item: dict, output_dir: str) -> dict:
             if not prediction_sql(message):
                 raise ValueError("No SQL returned by MAG-SQL")
             message["status"] = "success"
-        except ServiceError:
-            traceback.print_exc()
+            cost_record["status"] = "success"
+        except ServiceError as exc:
+            cost_record.update(status='infrastructure_failure', exception_class=type(exc).__name__)
+            print(type(exc).__name__)
             raise
         except Exception as exc:
-            traceback.print_exc()
+            print(type(exc).__name__)
             message["status"] = "failed"
-            message["error"] = f"{type(exc).__name__}: {exc}"
+            message["error"] = type(exc).__name__
+            cost_record.update(status=message['status'], exception_class=type(exc).__name__)
+        finally:
+            message['exec_time'] = time.monotonic() - started
+            message['execution_id'] = cost_record['execution_id']
+            cost_record['exec_time'] = message['exec_time']
+            cost_log.append_record(Path(output_dir) / 'question_costs.jsonl', cost_record)
         message.pop("db_content_dict", None)
         message.pop("send_to", None)
     return message
@@ -209,6 +221,7 @@ def collect_predictions(batch: list, output: Path, workers: int, records=None) -
     return failures
 
 
+@cost_log.log_run
 def run_locked(args, batch, data_root, output) -> int:
     from main_scripts import llm
 

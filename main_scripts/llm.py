@@ -4,6 +4,7 @@ import time
 
 import openai
 import os
+from main_scripts import cost_log
 
 
 # OpenAI-compatible endpoint configuration.
@@ -50,7 +51,7 @@ def api_func(prompt:str):
     with openai.OpenAI(
         api_key=API_Key, base_url=Base_url, timeout=REQUEST_TIMEOUT, max_retries=0
     ) as client:
-        response = client.chat.completions.create(
+        response = cost_log.request(client.chat.completions.create,
             model=MODEL_NAME,
             messages=[{"role": "user", "content": prompt}],
             n=1,
@@ -63,8 +64,8 @@ def api_func(prompt:str):
     if content is None or (choice.finish_reason != "length" and not content.strip()):
         raise ValueError("Model returned empty content")
     text = content.strip()
-    prompt_token = (response.usage.prompt_tokens if response.usage else 0)
-    response_token = (response.usage.completion_tokens if response.usage else 0)
+    prompt_token = (response.usage.prompt_tokens if response.usage else None)
+    response_token = (response.usage.completion_tokens if response.usage else None)
     
 
     return text, prompt_token, response_token
@@ -82,6 +83,7 @@ def safe_call_llm(input_prompt, **kwargs) -> str:
     global total_response_tokens
     global world_dict
 
+    cost_log.begin_call(kwargs)
     for i in range(MAX_TRY):
         try:
             if log_path is None:
@@ -116,8 +118,8 @@ def safe_call_llm(input_prompt, **kwargs) -> str:
                     world_dict['response_token'] = response_token
                     
 
-                    total_prompt_tokens += prompt_token
-                    total_response_tokens += response_token
+                    total_prompt_tokens += prompt_token or 0
+                    total_response_tokens += response_token or 0
 
                     world_dict['cur_total_prompt_tokens'] = total_prompt_tokens
                     world_dict['cur_total_response_tokens'] = total_response_tokens
@@ -139,8 +141,8 @@ def safe_call_llm(input_prompt, **kwargs) -> str:
                 isinstance(status, int) and status >= 500
             )
             if service and (not retryable or i == MAX_TRY - 1):
-                raise ServiceError(f"{type(ex).__name__}: {ex}") from ex
-            print(ex)
+                raise ServiceError(type(ex).__name__) from None
+            print(type(ex).__name__)
             print(f'Request {MODEL_NAME} failed. try {i} times. Sleep 10 secs.')
             time.sleep(10)
 

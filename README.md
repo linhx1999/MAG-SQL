@@ -198,3 +198,40 @@ If you find our work is helpful, please cite as:
   year={2024}
 }
 ```
+## Generation cost telemetry
+
+The BIRD launcher now uses `RUN_ID=cost_run_1` in its output name. Select the
+model and endpoint explicitly before running. A fresh output directory is needed
+for complete cost coverage: resuming skips old completed questions and cannot
+reconstruct their historical usage.
+
+New files in the run directory:
+
+- `llm_attempts.jsonl`: process-locked request records, including retries,
+  failures and truncated responses. Records contain stage, model, question ID
+  (when applicable), session/execution IDs, call ID, attempt, prompt hash,
+  latency, finish reason and input/output/reasoning tokens. Preparation calls
+  have `scope=preparation` and must not be dropped simply for lacking a question
+  ID. Include their cost once when computing whole-run cost per question.
+- `question_costs.jsonl`: elapsed time and outcome for every finished worker
+  execution, including service failures that remain pending for resume.
+  `output.jsonl` also adds `exec_time` and `execution_id`.
+- `run_sessions.jsonl`: invocation configuration, code hashes, status and wall
+  time. `run_time.json` contains only the latest invocation. Existing
+  `run_config.json` retains its resume checks.
+
+The existing SDK `max_retries=0`, outer retry rules, token limits, prompts and
+summary caching remain unchanged. A successful request means a response was
+received, not correct SQL. Missing usage is now null rather than zero; legacy
+cumulative counters sum known usage only. Reasoning tokens must not be blindly
+added to completion tokens. API exception text is replaced with the exception
+class to avoid logging provider-echoed credentials.
+
+Workers inherit the session context through the existing Linux fork executor.
+Question duration includes agent execution and retry waiting, excludes queueing
+and shared preparation; invocation duration includes preparation and export.
+Neither measures GPU time. Keep all request records across resumes, including
+executions without a final checkpoint. Cached summary reuse can lower later
+invocation cost and must be documented in comparisons. Abrupt process termination
+may leave a partial final log line or no finalized session record; audit these
+before aggregating. Existing saved results are not retroactively instrumented.

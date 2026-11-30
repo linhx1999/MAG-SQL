@@ -197,7 +197,7 @@ class RunnerTests(unittest.TestCase):
                          "OPENAI_API_BASE": "http://localhost:1234/v1", "OPENAI_API_KEY": "EMPTY"}
         ):
             spec.loader.exec_module(module)
-            self.assertEqual(module.api_func("test"), ("SELECT 1", 0, 0))
+            self.assertEqual(module.api_func("test"), ("SELECT 1", None, None))
         self.assertEqual(calls["request"]["model"], "fake-model")
         self.assertEqual(calls["request"]["max_tokens"], 1234)
         self.assertEqual(calls["client"]["base_url"], "http://localhost:1234/v1")
