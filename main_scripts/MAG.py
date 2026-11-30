@@ -46,7 +46,7 @@ class Soft_Schema_linker(BaseAgent):
 
     def __init__(self, data_path: str, tables_json_path: str, model_name: str, dataset_name:str, dataset_path:str, lazy: bool = False, without_selector: bool = False):
         super().__init__()
-        self.data_path = data_path.strip('/').strip('\\')
+        self.data_path = os.path.normpath(data_path)
         self.tables_json_path = tables_json_path
         self.model_name = model_name
         self.dataset_name = dataset_name
@@ -344,6 +344,7 @@ class Soft_Schema_linker(BaseAgent):
                 table2primary_keys[tb_name].append(col_name)
         
         cursor.close()
+        conn.close()
         # print table_name and primary keys
         # for tb_name, pk_keys in table2primary_keys.items():
         #     print(f"table_name: {tb_name}; primary key: {pk_keys}")
@@ -368,7 +369,10 @@ class Soft_Schema_linker(BaseAgent):
     
     def _data_prematch(self):
         # Value matching based on LCS algorithm
-        matched_dict_path = './data/bird/dev/match_content.json'
+        matched_dict_path = os.environ.get(
+            "MAG_MATCH_CACHE", os.path.join(os.path.dirname(self.dataset_path), "match_content.json")
+        )
+        os.makedirs(os.path.dirname(os.path.abspath(matched_dict_path)), exist_ok=True)
         if os.path.exists(matched_dict_path):
             with open(matched_dict_path, 'r', encoding='utf-8') as f:
                 print(f"load json file from {matched_dict_path}")
@@ -415,6 +419,8 @@ class Soft_Schema_linker(BaseAgent):
                                 if not check:
                                     continue
                                 self.total_content_dict[db_id][tb_name][orig_col_name] = values
+                cursor.close()
+                conn.close()
                 inputs = data['evidence'] + ". " + data['question']
                 matched_list = []
                 for tb_name, contents_dict in self.total_content_dict[db_id].items():
@@ -643,11 +649,14 @@ class Soft_Schema_linker(BaseAgent):
         dataset = load_json_file(self.dataset_path)
         db_ids = set([data["db_id"] for data in dataset])
         db_schema_dict = {}
-        db_summary = {}
+        summary_path = os.environ.get("MAG_SUMMARY_CACHE")
+        db_summary = load_json_file(summary_path) if summary_path and os.path.exists(summary_path) else {}
         for db_id in db_ids:
             db_schema, db_fk, db_pk, chosen_db_schem_dict, match_content, column_details = self._get_db_desc_str(db_id=db_id, extracted_schema={}, use_gold_schema=False, complete=True)
             db_schema_dict[db_id] = db_schema
         for key,value in db_schema_dict.items():
+            if key in db_summary:
+                continue
             prompt = summarizer_template.format(db_id=key,desc_str=value)
             summary_json = LLM_API_FUC(prompt,**db_schema_dict)
             summary_dict = parse_json(summary_json)
@@ -655,6 +664,10 @@ class Soft_Schema_linker(BaseAgent):
             for tb_name,tb_summary in summary_dict.items():
                 temp_str += f"# {tb_name}: {tb_summary}\n"
             db_summary[key] = temp_str.strip()
+            if summary_path:
+                with open(summary_path + ".tmp", "w", encoding="utf-8") as stream:
+                    json.dump(db_summary, stream, ensure_ascii=False, indent=2)
+                os.replace(summary_path + ".tmp", summary_path)
         print(db_summary)
         return db_summary
             
@@ -861,12 +874,14 @@ class Refiner(BaseAgent):
 
     def run_sql(self,sql: str, db_id: str):
         db_path = f"{self.data_path}/{db_id}/{db_id}.sqlite"
-        conn = sqlite3.connect(db_path)
-        conn.text_factory = lambda b: b.decode(errors="ignore")
-        cursor = conn.cursor()
-        cursor.execute(sql)
-        result = cursor.fetchall()
-        return result
+        from pathlib import Path
+
+        conn = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            conn.text_factory = lambda b: b.decode(errors="ignore")
+            return conn.execute(sql).fetchall()
+        finally:
+            conn.close()
 
     def _execute_sql(self, sql: str, db_id: str) -> dict:
         # Get database connection

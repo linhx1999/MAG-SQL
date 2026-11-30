@@ -22,6 +22,7 @@ class ChatManager(object):
         self.log_path = log_path  # path to record important printed content during running
         self.model_name = model_name  # name of base LLM called by agent
         self.dataset_name = dataset_name
+        INIT_LOG__PATH_FUNC(log_path)
         self.ping_network()
 
         self.chat_group = [
@@ -30,16 +31,12 @@ class ChatManager(object):
             Generator(dataset_name=dataset_name),
             Refiner(data_path=self.data_path, dataset_name=dataset_name)
         ]
-        INIT_LOG__PATH_FUNC(log_path)
 
     def ping_network(self):
         # check network status
         print("Checking network status...", flush=True)
-        try:
-            _ = LLM_API_FUC("Hello world!")
-            print("Network is available", flush=True)
-        except Exception as e:
-            raise Exception(f"Network is not available: {e}")
+        _ = LLM_API_FUC("Hello world!")
+        print("Network is available", flush=True)
 
     def _chat_single_round(self, message: dict):
         # we use `dict` type so value can be changed in the function

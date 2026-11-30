@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+outputs/
+output/
+data/bird/
+datasets/bird/
+.env
+main_scripts/__pycache__
+
+__pycache__/
+*.py[cod]

@@ -2,6 +2,7 @@ func_timeout==4.3.5
 nltk==3.8.1
 numpy==1.26.4
 openai==1.6.0
+httpx>=0.23.0,<0.28
 pandas==2.2.2
 protobuf==5.26.1
 sql_metadata==2.11.0
